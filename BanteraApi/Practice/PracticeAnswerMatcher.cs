@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using System.Globalization;
+using BanteraApi.Languages;
 
 namespace BanteraApi.Practice;
 
@@ -105,9 +106,24 @@ public static class PracticeAnswerMatcher
         }
         string[] choices = swap ? [dialogue.Distractor, dialogue.Reply] : [dialogue.Reply, dialogue.Distractor];
         var choice = Match(transcript, choices, dialogue.Locale, uncertain);
+        if (choice is null && !uncertain.Any() && UsesKana(dialogue) && JapaneseKana.Reading(transcript) is { Length: > 0 } heard)
+        {
+            // ASR often writes kanji even when a displayed choice is kana.
+            // Require one exact reading, with no guessing for ambiguous choices.
+            var readings = choices.Select(JapaneseKana.Reading).ToArray();
+            if (readings.All(r => !string.IsNullOrEmpty(r)) && readings[0] != readings[1])
+                choice = heard == readings[0] ? 0 : heard == readings[1] ? 1 : null;
+        }
         return choice is null ? new("unclear", null)
             : new(choice == (swap ? 1 : 0) ? "correct" : "incorrect", choice);
     }
+
+    private static bool UsesKana(PracticeDialogue dialogue) =>
+        JapaneseKana.Applies(dialogue.Locale, PracticeRules.LevelName(dialogue.Level));
+
+    internal static bool TextEquivalent(PracticeDialogue dialogue, string transcript, string choice) =>
+        Normalise(transcript, dialogue.Locale) == Normalise(choice, dialogue.Locale) ||
+        (UsesKana(dialogue) && JapaneseKana.Reading(transcript) is { Length: > 0 } reading && reading == JapaneseKana.Reading(choice));
 
     private static bool Compact(string locale) => new[] { "zh", "yue", "ja", "ko", "th" }.Contains(locale.ToLowerInvariant().Split('-')[0]);
     private static bool ContainsUnit(string text, string word, string locale) => Compact(locale)

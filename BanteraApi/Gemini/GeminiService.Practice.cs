@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BanteraApi.Practice;
+using BanteraApi.Languages;
 
 namespace BanteraApi.Gemini;
 
@@ -59,6 +60,7 @@ public partial class GeminiService
             "The recent list contains compact situation descriptions from this locale and level. Plan underrepresented situations before writing; avoid close repeats of those situations while applying the A0 variation rule. These descriptions are coverage hints, not a ban on an entire broad topic. " +
             "Use the given practice difficulty, adapted naturally to the language. A1: very short concrete exchanges; A2: routine situations; B1: reasons and plans; B2: implications; C1/C2: pragmatic nuance while keeping each utterance under 45 words. " +
             (level == PracticeRules.BeginnerLevel ? BeginnerPracticeInstruction : "") +
+            (JapaneseKana.Applies(locale, PracticeRules.LevelName(level)) ? JapaneseKana.Instruction : "") +
             "Self-check that only the reply fits before returning. " + MaoriPracticeTranslation.Instruction(locale) + PracticePronunciation.Instruction(locale) + AccentInstructions.GetValueOrDefault(locale, $"Use natural language for {locale}."),
             new { locale, level = PracticeRules.LevelName(level), topics, recent }, ct);
 
@@ -90,6 +92,7 @@ public partial class GeminiService
             "each cue and each choice is a single person speaking a single turn, with no speaker labels or embedded conversation; cue never answers its own question; " +
             "distractor clearly mismatches context; natural, safe adult content. " +
             PracticeVarietyInstruction(level) +
+            (JapaneseKana.Applies(locale, PracticeRules.LevelName(level)) ? JapaneseKana.Instruction + "Reject any non-kana Japanese in cue, reply, distractor, or explanation. " : "") +
             (level == PracticeRules.BeginnerLevel ? BeginnerPracticeInstruction + "Reject exercises that require A1 sentence comprehension or several new concepts." : ""),
             new { locale, level = PracticeRules.LevelName(level), candidates }, ct);
 

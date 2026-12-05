@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using BanteraApi.Languages;
 
 namespace BanteraApi.Practice;
 
@@ -96,6 +97,10 @@ public static class PracticeRules
         !string.IsNullOrWhiteSpace(d.MeaningKey) && d.MeaningKey.Length <= 180 &&
         !string.IsNullOrWhiteSpace(d.Explanation) && d.Explanation.Length <= 500 &&
         Normalise(d.Reply) != Normalise(d.Distractor);
+    internal static bool ValidForLevel(PracticeDraft draft, string locale, int level) =>
+        Valid(draft) && (!JapaneseKana.Applies(locale, LevelName(level)) ||
+            (new[] { draft.Cue, draft.Reply, draft.Distractor, draft.Explanation }.All(JapaneseKana.IsKanaText) &&
+             JapaneseKana.Reading(draft.Reply) != JapaneseKana.Reading(draft.Distractor)));
     public static int EffectiveLevel(PracticeProgress progress, bool useSelected = true) =>
         useSelected && progress.SelectedLevel is { } selected && selected >= BeginnerLevel && selected < progress.Level
             ? selected : progress.Level;

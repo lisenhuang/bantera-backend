@@ -11,6 +11,23 @@ namespace BanteraApi.Tests;
 public class AiVoiceStreamingTests
 {
     [Fact]
+    public async Task BeginnerJapaneseVoiceKeepsLearnerInputAndAudioWhileBufferingModelKana()
+    {
+        using var socket = new Socket();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var captions = new List<(string Role, string Text)>();
+        var replyTask = GeminiLiveService.ReadReplyAsync(socket, default, null, timeout.Token,
+            transcript: (role, text) => { captions.Add((role, text)); return Task.CompletedTask; }, kana: true);
+        socket.Incoming.Writer.TryWrite("""{"serverContent":{"inputTranscription":{"text":"今日は？"},"outputTranscription":{"text":"今"}}}""");
+        socket.Incoming.Writer.TryWrite("""{"serverContent":{"outputTranscription":{"text":"日はコーヒーを飲みます。"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQIDBA=="}}]},"turnComplete":true}}""");
+        var reply = await replyTask;
+        Assert.Equal(("user", "今日は？"), Assert.Single(captions));
+        Assert.Equal("今日は？", reply.InputText);
+        Assert.Equal("きょうはコーヒーをのみます。", reply.OutputText);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, reply.Pcm);
+    }
+
+    [Fact]
     public async Task LiveUploadReportsPcmSentBeforeCommitAndSeparatesReplyWait()
     {
         using var socket = new Socket();

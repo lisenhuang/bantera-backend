@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using BanteraApi.Database.Entities;
 using BanteraApi.Gemini;
+using BanteraApi.Languages;
 using Microsoft.Extensions.Options;
 
 namespace BanteraApi.Chat.Ai;
@@ -93,8 +94,9 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
         if (current.PhoneCallback) current = current with { DeviceWebSearch = false };
         // A fresh session learns its background reference once, in setup. Sending
         // this as an unfinished user turn makes old questions part of new audio input.
+        var kana = JapaneseKana.Applies(user.LearningLanguage, current.PracticeLevel?.ReplyLevel);
         var prompt = resumeHandle is null
-            ? BanteraAiIdentity.Prompt(user, allowCallLanguageSwitch: current.PhoneCallback) + current.LevelPrompt + AiCallPolicy.IntroductionPolicy(metadata, history, voiceMessage) +
+            ? BanteraAiIdentity.Prompt(user, allowCallLanguageSwitch: current.PhoneCallback) + current.LevelPrompt + (kana ? JapaneseKana.Instruction : "") + AiCallPolicy.IntroductionPolicy(metadata, history, voiceMessage) +
               AiCapabilityGuide.Prompt(current, history) +
               current.TimePrompt + AiConversationTiming.Prompt(history, current.Clock) +
               (voiceMessage ? AiConversationTiming.VoiceReplyDirective(history, current.Clock, DateTimeOffset.UtcNow) : "") +
@@ -196,7 +198,8 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
             await SendAsync(socket, setup, timeout.Token);
             using var ready = await ReceiveJsonAsync(socket, timeout.Token);
             if (!ready.RootElement.TryGetProperty("setupComplete", out _)) throw new InvalidDataException("Live setup was not accepted.");
-            AiLiveResumeCache.Attach(socket, identity, key, model, resumeHandle is not null);
+            AiLiveResumeCache.Attach(socket, identity, key, model, resumeHandle is not null,
+                JapaneseKana.Applies(user.LearningLanguage, metadata?.PracticeLevel?.ReplyLevel));
             AiLiveResumeCache.Observe(socket, ready.RootElement);
             logger.LogInformation("Bantera AI session opened: resumed={Resumed}; mode={Mode}; historyInSetup={HistoryInSetup}.",
                 resumeHandle is not null, voiceMessage ? "voice_message" : "call", resumeHandle is null && history.Count > 0);
@@ -231,11 +234,13 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
             return await StreamReplyAsync(model, user, input, history, snapshot,
                 metadata ?? new(new("UTC", 0), null), voice, executeTool, _ => Task.CompletedTask, ct, reasoning: reasoning);
         }
+        var kana = JapaneseKana.Applies(user.LearningLanguage, metadata?.PracticeLevel?.ReplyLevel);
         var tools = MemoizeTools(executeTool);
         return await WithKeysAsync(model, async (key, token) => {
             using var socket = await ConnectKeyAsync(key, model, user, true, history, token, metadata, voice, reasoning);
             await SendAsync(socket, new { clientContent = new { turns = new[] { new { role = "user", parts = new[] { new { text } } } }, turnComplete = true } }, token);
-            return await ReadReplyAsync(socket, snapshot, tools, token, requiresInteractionIdle: AiLiveModelPolicy.RequiresInteractionIdle(model));
+            return await ReadReplyAsync(socket, snapshot, tools, token,
+                requiresInteractionIdle: AiLiveModelPolicy.RequiresInteractionIdle(model), kana: kana);
         }, ct, AiLiveResumeCache.Preferred(AiLiveResumeCache.Identity(model, user, true, metadata, voice, reasoning)), user.Id);
     }
 
@@ -261,6 +266,7 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
         // open/resume a Live turn or manufacture a transcript/tool action.
         if (!await input.SpeechDetected.WaitAsync(ct)) throw new AiNoSpeechException();
         timing?.SpeechDetected();
+        var kana = JapaneseKana.Applies(user.LearningLanguage, metadata.PracticeLevel?.ReplyLevel);
         var tools = MemoizeTools(executeTool);
         var attempts = 0;
         string? capturedInput = null;
@@ -311,7 +317,7 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
             }, upload, async (role, text) => {
                 if (role == "user") { attemptInput.Append(text); capturedInput = attemptInput.ToString(); }
                 if (transcript is not null) await transcript(role, text);
-            }, AiLiveModelPolicy.RequiresInteractionIdle(model), Observe, refineInputTranscript: input.Text is null);
+            }, AiLiveModelPolicy.RequiresInteractionIdle(model), Observe, refineInputTranscript: input.Text is null, kana: kana);
             try {
                 var first = await Task.WhenAny(upload, reply);
                 try { await first; }
@@ -414,7 +420,7 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
         Func<JsonElement, Task<object>>? executeTool, CancellationToken ct,
         Func<byte[]?, Task>? stream = null, Task? uploaded = null,
         Func<string, string, Task>? transcript = null, bool requiresInteractionIdle = false, Action<string>? observe = null,
-        bool refineInputTranscript = false)
+        bool refineInputTranscript = false, bool kana = false)
     {
         using var audio = new MemoryStream();
         var input = new StringBuilder();
@@ -480,7 +486,8 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
                     await transcript("user", input.ToString(inputSent, input.Length - inputSent));
                     inputSent = input.Length;
                 }
-                if (output.Length > outputSent) {
+                // Partial Japanese captions can split a word and expose kanji prematurely.
+                if (!kana && output.Length > outputSent) {
                     await transcript("model", output.ToString(outputSent, output.Length - outputSent));
                     outputSent = output.Length;
                 }
@@ -509,9 +516,10 @@ public sealed class GeminiLiveService(IOptions<GeminiSettings> options, GeminiKe
             }
         }
         if (audio.Length == 0) throw new InvalidDataException("AI returned no audio.");
-        // Keep streaming the provider's original captions unchanged. Published
-        // apps replace them with this final inputText when the reply completes.
-        return new(audio.ToArray(), refinedInput ?? input.ToString(), output.ToString());
+        // Published apps use final text on completion. Keep the original audio
+        // and learner transcript when converting the model's display text.
+        var caption = output.ToString();
+        return new(audio.ToArray(), refinedInput ?? input.ToString(), kana ? JapaneseKana.Display(caption) : caption);
     }
 
     public static void AppendTranscript(JsonElement content, string name, StringBuilder text)
