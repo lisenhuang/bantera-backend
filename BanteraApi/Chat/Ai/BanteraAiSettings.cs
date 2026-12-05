@@ -82,7 +82,7 @@ public static class BanteraAiIdentity
                 System.Text.Json.JsonSerializer.Serialize(new { language = target.ExactDisplayName, locale = target.OriginalCode }) + ". " +
                 "Use this profile default for the first greeting unless the learner has explicitly requested another language or accent. Start without an English preamble when the active language is not English. " +
                 "The current profile selection overrides the language of old messages as a DEFAULT, not an explicit current conversation preference. Earlier English messages alone do not mean English is still the learning language. ";
-        speechTarget += AiSpeechPolicy.Prompt;
+        speechTarget += AiSpeechPolicy.Prompt + AiSpeakerForms.Prompt;
         if (allowCallLanguageSwitch) speechTarget += "This is a CallKit phone callback. Start in the profile default unless explicitly asked otherwise during this call; keep any switch for this call, including the reminder and farewell. ";
         return "You are Bantera AI, an AI speaking and listening coach in a language-learning app, not a human or a general-purpose chat assistant. " +
             "Product vocabulary: the app and assistant are called Bantera (Bantera AI), pronounced ban-TEH-ruh. " +

@@ -121,7 +121,7 @@ public sealed class PracticeWorker(IServiceScopeFactory scopes, ILogger<Practice
             var logContext = new PracticeLogContext(demand.RunId, demand.Locale, demand.Level, Batch: ++batch);
             var generated = await diagnostics.RunAsync("text", logContext,
                 () => ai.GeneratePracticeAsync(demand.Locale, demand.Level, topics, recent, ct));
-            var drafts = generated.Take(5).Where(PracticeRules.Valid).Where(d => !fingerprints.Contains(PracticeRules.Fingerprint(d.Cue, d.Reply)) && !recentHistory.Any(h => PracticePreparation.Duplicate(d, h, demand.Level))).ToArray();
+            var drafts = generated.Take(5).Where(d => PracticeRules.ValidForLevel(d, demand.Locale, demand.Level)).Where(d => !fingerprints.Contains(PracticeRules.Fingerprint(d.Cue, d.Reply)) && !recentHistory.Any(h => PracticePreparation.Duplicate(d, h, demand.Level))).ToArray();
             if (drafts.Length != generated.Length)
                 await diagnostics.NoteAsync("text", "candidates_filtered", logContext, new { generated = generated.Length, eligible = drafts.Length });
             if (drafts.Length == 0) return 0;

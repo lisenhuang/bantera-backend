@@ -62,6 +62,44 @@ public class AiCallInputTests
     }
 
     [Fact]
+    public async Task BeginnerJapaneseCallKeepsTwoCaptionTurnsInKanaAndRejectsKanjiMarkdown()
+    {
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var client = new Socket();
+        using var upstream = new Socket();
+        var metadata = new AiClientMetadata(new("UTC", 0), null) { DeviceFormattedText = true };
+        var state = new BanteraAiEndpoints.CallState(metadata, (_, _) => throw new InvalidOperationException()) { Kana = true };
+        var live = new GeminiLiveService(Options.Create(new GeminiSettings()), null!, NullLogger<GeminiLiveService>.Instance);
+        void Provider(string json) => upstream.Incoming.Writer.TryWrite((WebSocketMessageType.Text, System.Text.Encoding.UTF8.GetBytes(json)));
+
+        Provider("""{"toolCall":{"functionCalls":[{"id":"written","name":"display_formatted_text","args":{"markdown":"**銀行**です。"}}]}}""");
+        Provider("""{"serverContent":{"inputTranscription":{"text":"今日は？"},"outputTranscription":{"text":"今"}}}""");
+        Provider("""{"serverContent":{"outputTranscription":{"text":"日はコーヒーを飲みます。"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQIDBA=="}}]},"turnComplete":true}}""");
+        Provider("""{"serverContent":{"inputTranscription":{"text":"水は？"},"outputTranscription":{"text":"水を飲みます。"},"turnComplete":true}}""");
+
+        var forwarding = BanteraAiEndpoints.ForwardSpeakerAsync(upstream, client, state, live, lifetime.Token, lifetime.Token, false);
+        try
+        {
+            await client.TwoTurns.Task.WaitAsync(lifetime.Token);
+            var frames = client.Sent.Where(frame => frame.Type == WebSocketMessageType.Text)
+                .Select(frame => JsonSerializer.Deserialize<JsonElement>(frame.Bytes)).ToArray();
+            Assert.Equal(new[] { "transcript", "transcript", "turnComplete", "transcript", "transcript", "turnComplete" },
+                frames.Select(frame => frame.GetProperty("type").GetString()));
+            Assert.Equal(new[] { "今日は？", "きょうはコーヒーをのみます。", "水は？", "みずをのみます。" },
+                frames.Where(frame => frame.TryGetProperty("text", out _)).Select(frame => frame.GetProperty("text").GetString()));
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, Assert.Single(client.Sent.Where(frame => frame.Type == WebSocketMessageType.Binary)).Bytes);
+            var result = JsonSerializer.Deserialize<JsonElement>(Assert.Single(upstream.Sent).Bytes)
+                .GetProperty("toolResponse").GetProperty("functionResponses")[0].GetProperty("response").GetProperty("result");
+            Assert.False(result.GetProperty("delivered").GetBoolean());
+        }
+        finally
+        {
+            await lifetime.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => forwarding);
+        }
+    }
+
+    [Fact]
     public async Task LegacyClockPacketUpdatesTimeToolsWithoutInterruptingOrDroppingAudio()
     {
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -108,6 +146,8 @@ public class AiCallInputTests
         public ConcurrentQueue<(WebSocketMessageType Type, byte[] Bytes)> Sent { get; } = new();
         public TaskCompletionSource FirstSend { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource FirstAudioSend { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource TwoTurns { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int turns;
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
         public override WebSocketState State => WebSocketState.Open;
@@ -121,6 +161,8 @@ public class AiCallInputTests
             Sent.Enqueue((type, buffer.ToArray()));
             FirstSend.TrySetResult();
             if (type == WebSocketMessageType.Binary) FirstAudioSend.TrySetResult();
+            else if (JsonSerializer.Deserialize<JsonElement>(buffer.AsSpan()).TryGetProperty("type", out var messageType) &&
+                messageType.GetString() == "turnComplete" && Interlocked.Increment(ref turns) == 2) TwoTurns.TrySetResult();
             return Task.CompletedTask;
         }
         public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)

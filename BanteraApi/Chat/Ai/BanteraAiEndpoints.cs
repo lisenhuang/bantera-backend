@@ -1,7 +1,9 @@
 using System.Net.WebSockets;
 using System.Security.Claims;
+using System.Text;
 using BanteraApi.Database;
 using BanteraApi.Gemini;
+using BanteraApi.Languages;
 using Microsoft.EntityFrameworkCore;
 
 namespace BanteraApi.Chat.Ai;
@@ -196,7 +198,9 @@ public static class BanteraAiEndpoints
                 turns = new[] { new { role = "user", parts = new[] { new { text = metadata.TimePrompt + AiConversationTiming.Prompt(history, metadata.Clock) + AiCallPolicy.Opening(resuming, reminder) } } } }, turnComplete = true
             } }, timeout.Token);
             using var conversation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-            var state = new CallState(metadata, (meta, call) => callbacks.ExecuteAsync(userId, meta, callKey + ":" + call.GetProperty("id").GetString(), call.GetProperty("name").GetString()!, call.GetProperty("args"), timeout.Token));
+            var state = new CallState(metadata, (meta, call) => callbacks.ExecuteAsync(userId, meta, callKey + ":" + call.GetProperty("id").GetString(), call.GetProperty("name").GetString()!, call.GetProperty("args"), timeout.Token)) {
+                Kana = JapaneseKana.Applies(user.LearningLanguage, metadata.PracticeLevel?.ReplyLevel)
+            };
             callState = state;
             var monitoring = MonitorCallAsync(diagnostics, userId, callId, model, state.Health, elapsed, conversation.Token);
             var upload = ForwardMicrophoneAsync(client, upstream, state, timeout.Token);
@@ -294,6 +298,7 @@ public static class BanteraAiEndpoints
     internal sealed class CallState(AiClientMetadata metadata, Func<AiClientMetadata, System.Text.Json.JsonElement, Task<object>> executeTool)
     {
         public volatile bool Ending;
+        public bool Kana { get; init; }
         public readonly TaskCompletionSource FirstAudio = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly AiLiveCallHealth Health = new();
         public readonly AiPendingTools Tools = new();
@@ -361,6 +366,7 @@ public static class BanteraAiEndpoints
     internal static async Task ForwardSpeakerAsync(WebSocket upstream, WebSocket client, CallState state, GeminiLiveService live, CancellationToken ct, CancellationToken clientToken, bool requiresInteractionIdle)
     {
         var completion = new AiLiveCompletion(requiresInteractionIdle);
+        var caption = state.Kana ? new StringBuilder() : null;
         while (!ct.IsCancellationRequested)
         {
             System.Text.Json.JsonDocument received;
@@ -393,11 +399,13 @@ public static class BanteraAiEndpoints
                 foreach (var call in calls.EnumerateArray())
                 {
                     var name = call.GetProperty("name").GetString()!;
-                    if (AiCallbackService.ToolNames.Contains(name) || (state.Metadata.PhoneCallback && name == AiWebSearchTool.Name))
+                    var needsKana = state.Kana && name == AiFormattedTextTool.Name && AiFormattedTextTool.HasKanji(call);
+                    var callbackSearch = state.Metadata.PhoneCallback && name == AiWebSearchTool.Name;
+                    if (needsKana || callbackSearch || AiCallbackService.ToolNames.Contains(name))
                     {
                         // Never relay a callback search to the device, even if the
                         // provider invents a call to this undeclared tool.
-                        var result = state.Metadata.PhoneCallback && name == AiWebSearchTool.Name
+                        var result = needsKana ? AiFormattedTextTool.KanaRequired : callbackSearch
                             ? (object)new { unavailable = true, reason = "in_app_call_required" }
                             : await state.ExecuteTool(state.Metadata, call);
                         state.Health.ToolResponse();
@@ -410,11 +418,10 @@ public static class BanteraAiEndpoints
                     await GeminiLiveService.SendAsync(client, new { type = "toolCall", calls = local }, clientToken);
                 }
             }
-            if (!message.RootElement.TryGetProperty("serverContent", out var content)) {
-                if (complete) await GeminiLiveService.SendAsync(client, new { type = "turnComplete" }, clientToken);
-                continue;
+            if (message.RootElement.TryGetProperty("serverContent", out var content)) {
+                if (await ForwardCallContentAsync(client, content, clientToken, caption)) state.FirstAudio.TrySetResult();
             }
-            if (await ForwardCallContentAsync(client, content, clientToken)) state.FirstAudio.TrySetResult();
+            if (complete && caption is not null) await FlushKanaCaptionAsync(client, caption, clientToken);
             if (complete)
                 await GeminiLiveService.SendAsync(client, new { type = "turnComplete" }, clientToken);
         }
@@ -470,10 +477,11 @@ public static class BanteraAiEndpoints
 
     // A provider frame may contain both final response data and interruption.
     // Preserve that data in the same bubble before telling the app to finish it.
-    public static async Task<bool> ForwardCallContentAsync(WebSocket client, System.Text.Json.JsonElement content, CancellationToken ct)
+    public static async Task<bool> ForwardCallContentAsync(WebSocket client, System.Text.Json.JsonElement content, CancellationToken ct, StringBuilder? kanaCaption = null)
     {
+        if (kanaCaption is not null) GeminiLiveService.AppendTranscript(content, "outputTranscription", kanaCaption);
         foreach (var name in new[] { "inputTranscription", "outputTranscription" })
-            if (content.TryGetProperty(name, out var transcript) && transcript.TryGetProperty("text", out var text))
+            if ((kanaCaption is null || name == "inputTranscription") && content.TryGetProperty(name, out var transcript) && transcript.TryGetProperty("text", out var text))
                 await GeminiLiveService.SendAsync(client, new { type = "transcript", role = name == "inputTranscription" ? "user" : "model", text = text.GetString() }, ct);
         var receivedAudio = false;
         foreach (var audio in GeminiLiveService.AudioParts(content)) {
@@ -481,8 +489,18 @@ public static class BanteraAiEndpoints
             await client.SendAsync(new ArraySegment<byte>(audio), WebSocketMessageType.Binary, true, ct);
         }
         if (content.TryGetProperty("interrupted", out var interrupted) && interrupted.GetBoolean())
+        {
+            if (kanaCaption is not null) await FlushKanaCaptionAsync(client, kanaCaption, ct);
             await GeminiLiveService.SendAsync(client, new { type = "interrupted" }, ct);
+        }
         return receivedAudio;
     }
 
+    private static async Task FlushKanaCaptionAsync(WebSocket client, StringBuilder caption, CancellationToken ct)
+    {
+        if (caption.Length == 0) return;
+        var text = JapaneseKana.Display(caption.ToString());
+        caption.Clear();
+        await GeminiLiveService.SendAsync(client, new { type = "transcript", role = "model", text }, ct);
+    }
 }

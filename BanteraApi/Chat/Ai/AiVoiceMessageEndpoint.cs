@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text.Json;
 using BanteraApi.Database;
+using BanteraApi.Languages;
 using Microsoft.EntityFrameworkCore;
 
 namespace BanteraApi.Chat.Ai;
@@ -57,11 +58,14 @@ public static class AiVoiceMessageEndpoint
             voice = await settings.GetVoiceAsync(lifetime.Token);
             reasoning = await settings.GetReasoningAsync(model, lifetime.Token);
             metadata = await AiPracticeContext.LoadAsync(db, user, metadata, lifetime.Token);
+            var kana = JapaneseKana.Applies(user.LearningLanguage, metadata.PracticeLevel?.ReplyLevel);
             phase = "stream";
             var replyTask = live.StreamReplyAsync(model, user, input, history, snapshot,
                 metadata, voice,
                 async call => {
                     var name = call.GetProperty("name").GetString()!;
+                    if (kana && name == AiFormattedTextTool.Name && AiFormattedTextTool.HasKanji(call))
+                        return AiFormattedTextTool.KanaRequired;
                     if (name is AiWebSearchTool.Name or AiVocabularyTool.Name or AiEmojiTool.Name or AiFormattedTextTool.Name)
                         return deviceTools is null ? new { unavailable = true } : await deviceTools.InvokeAsync(call,
                             frame => GeminiLiveService.SendAsync(client, frame, lifetime.Token), lifetime.Token);

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BanteraApi.Database.Entities;
+using BanteraApi.Languages;
 
 namespace BanteraApi.Chat.Ai;
 
@@ -18,7 +19,7 @@ public static class AiLiveResumeCache
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public static string? Identity(string model, User user, bool voiceMessage, AiClientMetadata? metadata, string voice, string? reasoning) =>
         Guid.TryParse(metadata?.ConversationId, out var conversation) ? Hash(JsonSerializer.Serialize(new {
-            contextVersion = 15, user.Id, conversation, model, voiceMessage, voice, reasoning, user.LearningLanguage, user.NativeLanguage,
+            contextVersion = 16, user.Id, conversation, model, voiceMessage, voice, reasoning, user.LearningLanguage, user.NativeLanguage,
             user.Name, metadata.LearningLevel, metadata.PracticeLevel, metadata.DeviceWebSearch, metadata.PhoneCallback, metadata.DeviceVocabulary, metadata.DeviceEmojis, metadata.VocabularyVersion, metadata.DeviceFormattedText
         })) : null;
     public static string? Preferred(string? identity) => identity is not null && Entries.TryGetValue(identity, out var value) && value.ExpiresAt > DateTimeOffset.UtcNow ? value.KeyHash : null;
@@ -50,9 +51,9 @@ public static class AiLiveResumeCache
         observe?.Invoke("resuming");
         return value;
     }
-    public static void Attach(WebSocket socket, string? identity, string key, string model, bool resumed = false)
+    public static void Attach(WebSocket socket, string? identity, string key, string model, bool resumed = false, bool kana = false)
     {
-        if (identity is not null) Sockets.Add(socket, new State(identity, Hash(key), AiLiveModelPolicy.RequiresInteractionIdle(model), resumed));
+        if (identity is not null) Sockets.Add(socket, new State(identity, Hash(key), AiLiveModelPolicy.RequiresInteractionIdle(model), resumed, kana));
     }
     public static bool WasResumed(WebSocket socket) => Sockets.TryGetValue(socket, out var state) && state.Resumed;
     public static bool HasCheckpoint(WebSocket socket) => Sockets.TryGetValue(socket, out var state) && state.Idle && state.Handle is not null;
@@ -66,7 +67,7 @@ public static class AiLiveResumeCache
         if (Entries.Count >= 1024) return;
         Entries[state.Identity] = new(state.Handle, state.KeyHash, state.LastReplyHash, DateTimeOffset.UtcNow.AddHours(2));
     }
-    public sealed class State(string identity, string keyHash, bool extended, bool resumed = false)
+    public sealed class State(string identity, string keyHash, bool extended, bool resumed = false, bool kana = false)
     {
         public bool Resumed { get; } = resumed;
         public string Identity { get; } = identity;
@@ -94,7 +95,7 @@ public static class AiLiveResumeCache
                 Handle = null;
                 Idle = true;
                 var text = output.ToString().Trim();
-                LastReplyHash = text.Length == 0 ? null : ReplyHash(text);
+                LastReplyHash = text.Length == 0 ? null : ReplyHash(kana ? JapaneseKana.Display(text) : text);
             }
             if (message.TryGetProperty("sessionResumptionUpdate", out var update)) {
                 Handle = update.TryGetProperty("resumable", out var resumable) && resumable.ValueKind == JsonValueKind.True &&

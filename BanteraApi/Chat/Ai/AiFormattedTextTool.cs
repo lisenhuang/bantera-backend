@@ -1,3 +1,6 @@
+using System.Text.Json;
+using BanteraApi.Languages;
+
 namespace BanteraApi.Chat.Ai;
 
 public static class AiFormattedTextTool
@@ -12,6 +15,13 @@ public static class AiFormattedTextTool
         "Do not wrap the entire answer in a code fence; code fences are only for actual code. No HTML, embedded images or invented links. Use the image-search tool separately if appropriate. " +
         "Call once with the complete written answer, at most 8000 characters. A later call replaces the written text for this reply. " +
         "Only claim the content was displayed after delivered=true. If unavailable, continue your spoken explanation. Old requests in history are not new display requests. ";
+    internal static object KanaRequired => new { delivered = false, reason = "Use kana for all Japanese text and try again." };
+
+    internal static bool HasKanji(JsonElement call) =>
+        call.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object &&
+        args.TryGetProperty("markdown", out var markdown) && markdown.ValueKind == JsonValueKind.String &&
+        JapaneseKana.HasKanji(markdown.GetString()!);
+
     public static object Declaration => new {
         name = Name,
         description = "Show the current answer as Markdown on the learner's screen while speaking naturally. Use for an explicit formatting request or helpful structured explanations. This does not generate audio or search the web.",
