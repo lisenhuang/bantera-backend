@@ -75,6 +75,54 @@ public class JapaneseKanaTests
         Assert.Equal("水です。", dialogue.Reply);
     }
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public void PronunciationUsesSentenceContextForTimeWithoutChangingSavedReadings(int level, bool swap)
+    {
+        var data = new PracticePronunciationData(
+            [new("髪", "kami"), new("を", "o"), new("短く", "mijikaku"), new("切って", "kitte"), new("ください", "kudasai"), new("。", "")],
+            [new("はい", "hai"), new("、", ""), new("どの", "dono"), new("くらい", "kurai"), new("短く", "mijikaku"), new("します", "shimasu"), new("か", "ka"), new("。", "")],
+            [new("はい", "hai"), new("、", ""), new("何時", "nanji"), new("に", "ni"), new("閉まります", "shimarimasu"), new("か", "ka"), new("。", "")]);
+        var saved = JsonSerializer.Serialize(data, PracticePronunciation.Json);
+        var dialogue = new PracticeDialogue { Locale = "ja-JP", Level = level, Cue = "髪を短く切ってください。",
+            Reply = "はい、どのくらい短くしますか。", Distractor = "はい、何時に閉まりますか。", PronunciationJson = saved };
+        var response = JsonSerializer.SerializeToElement(PracticePronunciation.Present(new() { Dialogue = dialogue, Swap = swap }), PracticePronunciation.Json);
+
+        Assert.Equal("ready", response.GetProperty("status").GetString());
+        string Source(JsonElement segments) => string.Concat(segments.EnumerateArray().Select(s => s.GetProperty("text").GetString()));
+        var choices = response.GetProperty("choices");
+        var time = choices[swap ? 0 : 1];
+        Assert.Equal(level < 2 ? "かみをみじかくきってください。" : dialogue.Cue, Source(response.GetProperty("cue")));
+        Assert.Equal(level < 2 ? "はい、どのくらいみじかくしますか。" : dialogue.Reply, Source(choices[swap ? 1 : 0]));
+        Assert.Equal(level < 2 ? "はい、なんじにしまりますか。" : dialogue.Distractor, Source(time));
+        Assert.Equal(level < 2 ? "なんじ" : "何時", time[2].GetProperty("text").GetString());
+        Assert.Equal("nanji", time[2].GetProperty("reading").GetString());
+        Assert.Equal(saved, dialogue.PronunciationJson);
+    }
+
+    [Fact]
+    public void ConvertedRangesPreserveUnchangedTextAndIdeographicVariantOffsets()
+    {
+        Assert.Equal(new[] { "ぎんこう", "、", "なんじ", "に", "しまります", "か", "。" },
+            JapaneseKana.DisplayParts(["銀\U000E0100行", "、", "何時", "に", "閉まります", "か", "。"]));
+        Assert.Equal(new[] { "はい", "、", "どうぞ" }, JapaneseKana.DisplayParts(["はい", "、", "どうぞ"]));
+    }
+
+    [Fact]
+    public void PronunciationDoesNotInventASplitInsideAnIrregularReading()
+    {
+        var data = new PracticePronunciationData([new("今", "kyo"), new("日", "u")], [new("はい", "hai")], [new("いいえ", "iie")]);
+        var dialogue = new PracticeDialogue { Locale = "ja-JP", Level = 0, Cue = "今日", Reply = "はい", Distractor = "いいえ",
+            PronunciationJson = JsonSerializer.Serialize(data, PracticePronunciation.Json) };
+        Assert.NotNull(PracticePronunciation.Read(dialogue));
+        var response = JsonSerializer.SerializeToElement(PracticePronunciation.Present(new() { Dialogue = dialogue }), PracticePronunciation.Json);
+        Assert.Equal("unsupported", response.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, response.GetProperty("cue").ValueKind);
+    }
+
     [Fact]
     public void KanaChoiceAcceptsKanjiRecognitionOnlyWithAnUnambiguousReading()
     {

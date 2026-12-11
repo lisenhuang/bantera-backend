@@ -153,8 +153,11 @@ public static class PracticePronunciation
         {
             // Keep existing romaji only when its ranges still reconstruct the
             // kana display. Never send an old kanji alignment to the learner.
-            PronunciationSegment[] Convert(PronunciationSegment[] parts) =>
-                parts.Select(part => part with { Text = JapaneseKana.Display(part.Text) }).ToArray();
+            static PronunciationSegment[] Convert(PronunciationSegment[] parts)
+            {
+                var kana = JapaneseKana.DisplayParts(parts.Select(part => part.Text).ToArray());
+                return parts.Select((part, i) => part with { Text = kana[i] }).ToArray();
+            }
             var kana = new PracticePronunciationData(Convert(p.Cue), Convert(p.Reply), Convert(p.Distractor));
             if (Valid(kana, JapaneseKana.Display(e.Dialogue.Cue), JapaneseKana.Display(e.Dialogue.Reply), JapaneseKana.Display(e.Dialogue.Distractor), e.Dialogue.Locale))
                 p = kana;

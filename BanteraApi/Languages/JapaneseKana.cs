@@ -46,13 +46,40 @@ internal static class JapaneseKana
             .Select(r => ToHiragana(r).ToString()));
     }
 
-    private static string Rewrite(string text, out bool complete)
+    // Project saved pronunciation boundaries through the same whole-sentence
+    // conversion as Display. An isolated word can have a different reading.
+    internal static string[] DisplayParts(string[] parts)
     {
-        complete = true;
-        if (!HasKanji(text)) return text;
+        var text = string.Concat(parts);
+        if (!HasKanji(text)) return parts;
+        var replacements = new List<(int Start, int End, int DisplayEnd)>();
+        var display = Rewrite(text, out var complete, replacements);
+        if (!complete) return parts.Select(Display).ToArray();
 
-        // Keep supplementary ideographs intact when sanitizing gaps or unknown
-        // tokens. The tokenizer operates on UTF-16 offsets.
+        var result = new string[parts.Length];
+        int sourceEnd = 0, displayStart = 0, next = 0, delta = 0;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            sourceEnd += RemoveIdeographicVariants(parts[i]).Length;
+            while (next < replacements.Count && replacements[next].End <= sourceEnd)
+            {
+                var change = replacements[next++];
+                delta = change.DisplayEnd - change.End;
+            }
+            // Never guess where to divide a dictionary reading. The caller
+            // accepts the old per-part mapping only if it reconstructs Display.
+            if (next < replacements.Count && replacements[next].Start < sourceEnd)
+                return parts.Select(Display).ToArray();
+            var displayEnd = sourceEnd + delta;
+            result[i] = display[displayStart..displayEnd];
+            displayStart = displayEnd;
+        }
+        return result;
+    }
+
+    private static string RemoveIdeographicVariants(string text)
+    {
+        if (!text.EnumerateRunes().Any(IsVariationSelector)) return text;
         var cleaned = new StringBuilder(text.Length);
         var afterKanji = false;
         foreach (var rune in text.EnumerateRunes())
@@ -61,7 +88,16 @@ internal static class JapaneseKana
             if (!afterKanji || !IsVariationSelector(rune)) cleaned.Append(rune);
             afterKanji = IsKanji(rune);
         }
-        var source = cleaned.ToString();
+        return cleaned.ToString();
+    }
+
+    private static string Rewrite(string text, out bool complete,
+        List<(int Start, int End, int DisplayEnd)>? replacements = null)
+    {
+        complete = true;
+        if (!HasKanji(text)) return text;
+
+        var source = RemoveIdeographicVariants(text);
         using var tokenizer = new JapaneseTokenizer(new StringReader(source), null, false, JapaneseTokenizerMode.NORMAL);
         var offsets = tokenizer.AddAttribute<IOffsetAttribute>();
         var reading = tokenizer.AddAttribute<IReadingAttribute>();
@@ -76,7 +112,10 @@ internal static class JapaneseKana
             var token = source[start..end];
             if (!HasKanji(token)) result.Append(token);
             else if (reading.GetReading() is { Length: > 0 } kana && IsKanaText(kana))
+            {
                 foreach (var rune in kana.EnumerateRunes()) result.Append(ToHiragana(rune));
+                replacements?.Add((start, end, result.Length));
+            }
             else AppendUnknown(result, token, ref complete);
         }
         tokenizer.End();
