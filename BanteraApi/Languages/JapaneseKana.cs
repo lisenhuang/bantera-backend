@@ -20,7 +20,7 @@ internal static class JapaneseKana
     internal static bool HasKanji(string text) => text.EnumerateRunes().Any(IsKanji);
 
     internal static bool IsKanaText(string text) =>
-        text.EnumerateRunes().Any(IsKana) &&
+        text.EnumerateRunes().Any(r => IsKana(r) && Rune.GetUnicodeCategory(r) == UnicodeCategory.OtherLetter) &&
         text.EnumerateRunes().All(r => IsKana(r) || Rune.IsWhiteSpace(r) || Rune.IsPunctuation(r));
 
     private static bool IsKana(Rune r) => r.Value is >= 0x3041 and <= 0x309f or >= 0x30a1 and <= 0x30ff
@@ -53,7 +53,15 @@ internal static class JapaneseKana
 
         // Keep supplementary ideographs intact when sanitizing gaps or unknown
         // tokens. The tokenizer operates on UTF-16 offsets.
-        var source = string.Concat(text.EnumerateRunes().Where(r => !IsVariationSelector(r)).Select(r => r.ToString()));
+        var cleaned = new StringBuilder(text.Length);
+        var afterKanji = false;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            // Remove ideographic variants for lookup, preserving emoji presentation.
+            if (!afterKanji || !IsVariationSelector(rune)) cleaned.Append(rune);
+            afterKanji = IsKanji(rune);
+        }
+        var source = cleaned.ToString();
         using var tokenizer = new JapaneseTokenizer(new StringReader(source), null, false, JapaneseTokenizerMode.NORMAL);
         var offsets = tokenizer.AddAttribute<IOffsetAttribute>();
         var reading = tokenizer.AddAttribute<IReadingAttribute>();

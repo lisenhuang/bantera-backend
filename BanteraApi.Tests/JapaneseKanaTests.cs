@@ -84,4 +84,29 @@ public class JapaneseKanaTests
         dialogue.Distractor = "ギンコウです";
         Assert.Equal("unclear", PracticeAnswerMatcher.Judge(dialogue, false, "銀行です", null).Outcome);
     }
+
+    [Fact]
+    public void LegacyHomophonesRemainAmbiguousEvenWhenAsrSpellingFavorsOneChoice()
+    {
+        var dialogue = new PracticeDialogue { Locale = "ja-JP", Level = 0, Reply = "銀行です", Distractor = "ぎんこうです" };
+        Assert.Equal("unclear", PracticeAnswerMatcher.Judge(dialogue, false, "ぎんこうです", null).Outcome);
+        Assert.Equal("unclear", PracticeAnswerMatcher.Judge(dialogue, true, "銀行です", null).Outcome);
+        dialogue.Level = 2;
+        Assert.Equal("correct", PracticeAnswerMatcher.Judge(dialogue, true, "銀行です", null).Outcome);
+    }
+
+    [Fact]
+    public void ExactReadingOutranksPartialSpellingMatchAndRespectsLengthLimit()
+    {
+        var dialogue = new PracticeDialogue { Locale = "ja-JP", Level = 1, Reply = "きょうは銀行です", Distractor = "きょうはぎんこうですか" };
+        Assert.Equal("correct", PracticeAnswerMatcher.Judge(dialogue, true, "きょうはぎんこうです", null).Outcome);
+        Assert.Equal("unclear", PracticeAnswerMatcher.Judge(dialogue, false, new string(' ', 1201) + "きょうはぎんこうです", null).Outcome);
+    }
+
+    [Fact]
+    public void KanaConversionPreservesEmojiAndRejectsPunctuationOnly()
+    {
+        Assert.Equal("ぎんこう❤️", JapaneseKana.Display("銀行❤️"));
+        Assert.False(JapaneseKana.IsKanaText("・。"));
+    }
 }
