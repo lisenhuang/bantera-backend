@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using System.Globalization;
+using BanteraApi.Languages;
 
 namespace BanteraApi.Practice;
 
@@ -45,7 +46,11 @@ public static class PracticeAnswerMatcher
     };
 
     public static int? Match(string transcript, IReadOnlyList<string> choices, string locale,
-        IEnumerable<string>? uncertainWords = null)
+        IEnumerable<string>? uncertainWords = null) =>
+        MatchCore(transcript, choices, locale, uncertainWords, false);
+
+    private static int? MatchCore(string transcript, IReadOnlyList<string> choices, string locale,
+        IEnumerable<string>? uncertainWords, bool useKana)
     {
         if (choices.Count != 2 || transcript.Length > 1200) return null;
         var heard = Normalise(transcript, locale);
@@ -55,6 +60,21 @@ public static class PracticeAnswerMatcher
         var left = Units(heard, locale);
         var right = options.Select(x => Units(x, locale)).ToArray();
         if (left.Length > 400 || right.Any(x => x.Length > 400)) return null;
+        if (useKana)
+        {
+            // ASR spelling must not break ties between identical spoken choices.
+            // Resolve an exact reading before fuzzy matching the original spelling.
+            var readings = choices.Select(JapaneseKana.Reading).ToArray();
+            if (readings.All(r => !string.IsNullOrEmpty(r)))
+            {
+                if (readings[0] == readings[1]) return null;
+                if (uncertainWords?.Any() != true && JapaneseKana.Reading(transcript) is { Length: > 0 } reading)
+                {
+                    if (reading == readings[0]) return 0;
+                    if (reading == readings[1]) return 1;
+                }
+            }
+        }
         var overlaps = right.Select(x => Overlap(left, x)).ToArray();
         // Reading both replies must not select whichever happens to be longer.
         if (left.Length >= right[0].Length + right[1].Length &&
@@ -104,10 +124,17 @@ public static class PracticeAnswerMatcher
             uncertain = recognition[prefix.Length..].Split(',');
         }
         string[] choices = swap ? [dialogue.Distractor, dialogue.Reply] : [dialogue.Reply, dialogue.Distractor];
-        var choice = Match(transcript, choices, dialogue.Locale, uncertain);
+        var choice = MatchCore(transcript, choices, dialogue.Locale, uncertain, UsesKana(dialogue));
         return choice is null ? new("unclear", null)
             : new(choice == (swap ? 1 : 0) ? "correct" : "incorrect", choice);
     }
+
+    private static bool UsesKana(PracticeDialogue dialogue) =>
+        JapaneseKana.Applies(dialogue.Locale, PracticeRules.LevelName(dialogue.Level));
+
+    internal static bool TextEquivalent(PracticeDialogue dialogue, string transcript, string choice) =>
+        Normalise(transcript, dialogue.Locale) == Normalise(choice, dialogue.Locale) ||
+        (UsesKana(dialogue) && JapaneseKana.Reading(transcript) is { Length: > 0 } reading && reading == JapaneseKana.Reading(choice));
 
     private static bool Compact(string locale) => new[] { "zh", "yue", "ja", "ko", "th" }.Contains(locale.ToLowerInvariant().Split('-')[0]);
     private static bool ContainsUnit(string text, string word, string locale) => Compact(locale)

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text;
 using System.Text.RegularExpressions;
+using BanteraApi.Languages;
 
 namespace BanteraApi.Practice;
 
@@ -148,6 +149,17 @@ public static class PracticePronunciation
     {
         var p = Read(e.Dialogue);
         var supported = Scheme(e.Dialogue.Locale) != null;
+        if (p != null && JapaneseKana.Applies(e.Dialogue.Locale, PracticeRules.LevelName(e.Dialogue.Level)))
+        {
+            // Keep existing romaji only when its ranges still reconstruct the
+            // kana display. Never send an old kanji alignment to the learner.
+            PronunciationSegment[] Convert(PronunciationSegment[] parts) =>
+                parts.Select(part => part with { Text = JapaneseKana.Display(part.Text) }).ToArray();
+            var kana = new PracticePronunciationData(Convert(p.Cue), Convert(p.Reply), Convert(p.Distractor));
+            if (Valid(kana, JapaneseKana.Display(e.Dialogue.Cue), JapaneseKana.Display(e.Dialogue.Reply), JapaneseKana.Display(e.Dialogue.Distractor), e.Dialogue.Locale))
+                p = kana;
+            else { p = null; supported = false; }
+        }
         return new {
             alignmentVersion = AlignmentVersion,
             status = p != null ? "ready" : !supported ? "unsupported" : e.Dialogue.PronunciationAttempts >= MaxAttempts && !(e.Dialogue.PronunciationJson != null && e.Dialogue.PronunciationAlignmentVersion < AlignmentVersion) ? "unavailable" : "preparing",

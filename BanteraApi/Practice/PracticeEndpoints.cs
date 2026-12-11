@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using BanteraApi.Database;
 using BanteraApi.Gemini;
+using BanteraApi.Languages;
 using BanteraApi.Profile;
 using BanteraApi.Storage;
 using Microsoft.EntityFrameworkCore;
@@ -270,13 +271,17 @@ public static class PracticeEndpoints
         if (p is not null) return p;
         p = new() { UserId = userId, Language = language, Level = supportsA0 ? PracticeRules.BeginnerLevel : 0, HighestPassedLevel = supportsA0 ? -2 : -1 }; db.Add(p); return p;
     }
-    private static object Present(PracticeExposure e, R2StorageService storage, PracticeProgress progress, bool supportsA0, bool savedReview = false)
+    internal static object Present(PracticeExposure e, R2StorageService storage, PracticeProgress progress, bool supportsA0, bool savedReview = false)
     {
         var d = e.Dialogue;
-        object Choice(string text, string key) => new { text, audioUrl = storage.GeneratePresignedUrl(key, TimeSpan.FromHours(4)) };
+        var kana = JapaneseKana.Applies(d.Locale, PracticeRules.LevelName(d.Level));
+        object Choice(string text, string key) => new {
+            text = kana ? JapaneseKana.Display(text) : text,
+            audioUrl = storage.GeneratePresignedUrl(key, TimeSpan.FromHours(4))
+        };
         var choices = new[] { Choice(d.Reply, d.ReplyAudio), Choice(d.Distractor, d.DistractorAudio) };
         if (e.Swap) Array.Reverse(choices);
-        return new { status = "ready", id = e.Id, locale = d.Locale, level = PracticeRules.LevelName(d.Level), cue = d.Cue,
+        return new { status = "ready", id = e.Id, locale = d.Locale, level = PracticeRules.LevelName(d.Level), cue = kana ? JapaneseKana.Display(d.Cue) : d.Cue,
             cueAudioUrl = storage.GeneratePresignedUrl(d.CueAudio, TimeSpan.FromHours(4)), choices,
             pronunciation = PracticePronunciation.Present(e),
             translations = MaoriPracticeTranslation.Present(e),
@@ -289,8 +294,10 @@ public static class PracticeEndpoints
     }
     internal static object Feedback(PracticeAttempt a, PracticeExposure e, string transcript) => new {
         outcome = a.Outcome, choice = a.Choice,
-        textEquivalent = a.Choice is 0 or 1 && PracticeAnswerMatcher.Normalise(transcript, e.Dialogue.Locale) ==
-            PracticeAnswerMatcher.Normalise(a.Choice == (e.Swap ? 1 : 0) ? e.Dialogue.Reply : e.Dialogue.Distractor, e.Dialogue.Locale),
-        explanation = a.Outcome == "unclear" ? null : e.Dialogue.Explanation
+        textEquivalent = a.Choice is 0 or 1 && PracticeAnswerMatcher.TextEquivalent(e.Dialogue, transcript,
+            a.Choice == (e.Swap ? 1 : 0) ? e.Dialogue.Reply : e.Dialogue.Distractor),
+        explanation = a.Outcome == "unclear" ? null :
+            JapaneseKana.Applies(e.Dialogue.Locale, PracticeRules.LevelName(e.Dialogue.Level))
+                ? JapaneseKana.Display(e.Dialogue.Explanation) : e.Dialogue.Explanation
     };
 }
