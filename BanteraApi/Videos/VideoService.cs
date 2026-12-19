@@ -363,7 +363,7 @@ public class VideoService(
             : normalized;
     }
 
-    private static IReadOnlyList<VideoTranscriptCue> ParseTranscriptCues(string? transcriptCuesJson)
+    internal static IReadOnlyList<VideoTranscriptCue> ParseTranscriptCues(string? transcriptCuesJson)
     {
         if (string.IsNullOrWhiteSpace(transcriptCuesJson))
             return [];
@@ -393,11 +393,7 @@ public class VideoService(
                 if (previousStartMs > cue.StartMs)
                     return [];
 
-                normalized.Add(new VideoTranscriptCue(
-                    index,
-                    cue.StartMs,
-                    cue.EndMs,
-                    text));
+                normalized.Add(cue with { Index = index, Text = text });
                 previousStartMs = cue.StartMs;
             }
 
@@ -437,6 +433,7 @@ public class VideoService(
         Gemini.GeneratedAudio audio,
         string transcriptLanguage,
         string transcriptLanguageCode,
+        DialogueLine[] dialogueLines,
         IReadOnlyList<Gemini.VideoTranscriptCueRecord> cues,
         bool isTranscriptionEstimated,
         HttpContext httpContext,
@@ -453,9 +450,7 @@ public class VideoService(
             cancellationToken);
 
         var transcriptText = string.Join("\n", cues.Select(c => c.Text));
-        var cuesJson = JsonSerializer.Serialize(
-            cues.Select(c => new VideoTranscriptCue(c.Index, c.StartMs, c.EndMs, c.Text)).ToList(),
-            TranscriptJsonOptions);
+        var cuesJson = JsonSerializer.Serialize(DialogueTurns.ForStorage(dialogueLines, cues), TranscriptJsonOptions);
 
         var video = new Database.Entities.UserVideo
         {
@@ -510,13 +505,9 @@ public class VideoService(
             cancellationToken);
 
         var transcriptText = string.Join("\n", cues.Select(c => c.Text));
-        var cuesJson = JsonSerializer.Serialize(
-            cues.Select(c => new VideoTranscriptCue(c.Index, c.StartMs, c.EndMs, c.Text)).ToList(),
-            TranscriptJsonOptions);
+        var cuesJson = JsonSerializer.Serialize(DialogueTurns.ForStorage(dialogueLines, cues), TranscriptJsonOptions);
         var shortCuesJson = shortCues is { Count: > 0 }
-            ? JsonSerializer.Serialize(
-                shortCues.Select(c => new VideoTranscriptCue(c.Index, c.StartMs, c.EndMs, c.Text)).ToList(),
-                TranscriptJsonOptions)
+            ? JsonSerializer.Serialize(DialogueTurns.ForStorage(dialogueLines, shortCues), TranscriptJsonOptions)
             : null;
 
         var video = new UserVideo
@@ -1065,6 +1056,8 @@ public class VideoService(
         if (video is null || video.UserId != requesterId)
             return null;
 
+        if (video.IsAiGenerated)
+            cues = DialogueTurns.Retimed(ParseTranscriptCues(video.TranscriptCuesJson), cues);
         video.TranscriptText = transcriptText;
         video.TranscriptCuesJson = JsonSerializer.Serialize(cues, TranscriptJsonOptions);
         video.TranscriptShortCuesJson = null;

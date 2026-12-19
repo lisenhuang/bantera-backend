@@ -376,6 +376,21 @@ public class GeminiServicePromptTests
     }
 
     [Fact]
+    public async Task GenerateDialogueAsync_RejectsMissingSpeakerInsteadOfAssigningSpeakerOne()
+    {
+        var response = """
+            {"speaker1_gender":"male","speaker2_gender":"female","lines":[
+              {"speaker":"Speaker1","text":"Hi!"},
+              {"text":"I'm Maya."},
+              {"speaker":"Speaker2","text":"Hello!"}]}
+            """;
+        var handler = new CapturingHandler(responseDialogue: response);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CreateService(handler).GenerateDialogueAsync("English", "en-US", "ordering coffee", 120));
+        Assert.Equal(2, handler.RequestCount);
+    }
+
+    [Fact]
     public async Task GenerateDialogueAsync_RejectsPersistentlySameGenderResponse()
     {
         var handler = new CapturingHandler([("male", "male")]);

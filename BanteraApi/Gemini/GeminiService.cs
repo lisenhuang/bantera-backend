@@ -467,7 +467,7 @@ Generate a natural, realistic spoken dialogue between exactly TWO people.
 - In the JSON structure below, strictly use "Speaker1" and "Speaker2" as the labels for the speakers.
 - Inside the actual dialogue text (the "text" fields), give the characters realistic names natural to the target language and locale.
 - Characters should address each other by these real names, NEVER as "Speaker 1" or "Speaker 2".
-- Alternate turns naturally; each turn should be 1–3 sentences.
+- Alternate turns naturally; each turn should be 1–3 sentences. Keep the same ID for the same character throughout, including consecutive lines.
 - {{(effectiveLevel == AudioLevels.Advanced ? "Vary sentence length naturally, including longer explanations when useful." : "Keep sentences short and conversational — the way people actually talk.")}}
 - Do NOT include stage directions or any text outside the dialogue.
 {{titleInstruction}}
@@ -521,13 +521,13 @@ Return ONLY valid JSON in this exact format, no markdown fences, no extra keys:
             for (var contentAttempt = 1; contentAttempt <= maxContentAttempts && parsed is null; contentAttempt++)
             {
                 var rejected = false;
-                for (var genderAttempt = 0; genderAttempt < (testSession is null ? 2 : 1); genderAttempt++)
+                for (var speakerAttempt = 0; speakerAttempt < (testSession is null ? 2 : 1); speakerAttempt++)
                 {
                     var retryInstruction = contentAttempt == 1 ? "" :
                         "\n\nYour previous answer rejected this request. Reconsider whether a neutral everyday interpretation faithfully fulfills the explicit request while satisfying every rule above. Do not invent political connections. If it does, write that dialogue. If it cannot, return the rejection JSON with the specific reason and a brief explanation again. Never include a restricted topic to avoid rejection.";
-                    var requestPrompt = genderAttempt == 0
+                    var requestPrompt = speakerAttempt == 0
                         ? prompt + retryInstruction
-                        : $"{prompt}{retryInstruction}\n\nYour previous response did not assign one male and one female speaker. Regenerate the entire dialogue with opposite speaker genders, or return the rejection JSON if the scenario requires two people of the same gender.";
+                        : $"{prompt}{retryInstruction}\n\nRegenerate the entire dialogue with opposite speaker genders and label every line with Speaker1 or Speaker2. Both speakers must speak. Return the rejection JSON if the scenario requires two people of the same gender.";
                     object body = useGoogleSearch
                         ? new
                         {
@@ -609,15 +609,19 @@ Return ONLY valid JSON in this exact format, no markdown fences, no extra keys:
 
                     var firstGender = attemptParsed.Speaker1Gender?.Trim().ToLowerInvariant();
                     var secondGender = attemptParsed.Speaker2Gender?.Trim().ToLowerInvariant();
+                    var speakers = (attemptParsed.Lines ?? []).Where(l => !string.IsNullOrWhiteSpace(l.Text))
+                        .Select(l => l.Speaker?.Trim()).ToHashSet();
+                    // Empty drafts already fail the spoken-text check without a second request.
                     if (firstGender is ("male" or "female") &&
-                        secondGender is ("male" or "female") && firstGender != secondGender)
+                        secondGender is ("male" or "female") && firstGender != secondGender &&
+                        (speakers.Count == 0 || speakers.SetEquals(["Speaker1", "Speaker2"])))
                     {
                         parsed = attemptParsed;
                         break;
                     }
                 }
                 if (!rejected && parsed is null)
-                    throw new InvalidOperationException("Gemini did not generate one male and one female dialogue speaker.");
+                    throw new InvalidOperationException("Gemini did not generate a valid two-speaker dialogue.");
             }
 
             if (parsed is null)
@@ -648,7 +652,7 @@ Return ONLY valid JSON in this exact format, no markdown fences, no extra keys:
                 if (string.IsNullOrWhiteSpace(text))
                     continue;
 
-                dialogueLines.Add(new DialogueLine(line.Speaker ?? "Speaker1", text)
+                dialogueLines.Add(new DialogueLine(line.Speaker!.Trim(), text)
                 {
                     ShortCues = validation.ShortCues,
                 });
