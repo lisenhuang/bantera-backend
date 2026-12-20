@@ -89,6 +89,28 @@ public class DialogueTurnsTests
     }
 
     [Fact]
+    public void ExactTranscriptCannotMovePartOfAReplyIntoThePreviousTurn()
+    {
+        DialogueLine[] lines = [new("Speaker1", "Hello."), new("Speaker2", "Hi there.")];
+        TranscribedWord[] words = [new("Hello. Hi", 0, 600, "A"), new("there.", 600, 900, "B")];
+        Assert.Null(DialogueTurns.LabelWords(lines, words));
+    }
+
+    [Fact]
+    public void EditingAcrossTurnsDropsStaleClientLabels()
+    {
+        var stored = DialogueTurns.ForStorage(Script, Track(Script.Select(l => l.Text).ToArray()));
+        VideoTranscriptCue[] edited = [stored[0] with { Text = Script[0].Text + " " + Script[1].Text },
+            stored[2], stored[3]];
+        foreach (var previous in new[] { stored, Array.Empty<VideoTranscriptCue>() })
+        {
+            var result = DialogueTurns.Retimed(previous, edited);
+            Assert.Equal(edited.Select(c => c.Text), result.Select(c => c.Text));
+            Assert.All(result, c => { Assert.Null(c.SpeakerId); Assert.Null(c.TurnId); });
+        }
+    }
+
+    [Fact]
     public void OldRowsAndUnmatchedTracksDoNotGainInventedSpeakers()
     {
         const string json = """[{"index":0,"startMs":0,"endMs":500,"text":"Hello"}]""";

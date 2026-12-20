@@ -75,11 +75,19 @@ internal static class DialogueTurns
     public static IReadOnlyList<VideoTranscriptCue> Retimed(
         IReadOnlyList<VideoTranscriptCue> previous, IReadOnlyList<VideoTranscriptCue> cues)
     {
-        if (previous.Count == 0 || previous.Any(c => c.SpeakerId is not (1 or 2))) return cues;
+        // The client may echo IDs from before a merge or split. Only trust IDs
+        // reconstructed from the stored track, even for an older lesson.
+        IReadOnlyList<VideoTranscriptCue> WithoutLabels() =>
+            cues.Any(c => c.SpeakerId != null || c.TurnId != null)
+                ? cues.Select(c => c with { SpeakerId = null, TurnId = null }).ToArray()
+                : cues;
+        if (previous.Count == 0 || previous.Any(c => c.SpeakerId is not (1 or 2))) return WithoutLabels();
         var lines = previous.Select(c => new DialogueLine($"Speaker{c.SpeakerId}", c.Text)).ToArray();
         var turns = LineTurns(lines);
-        var matched = turns is null ? null : Match(lines, turns, cues.Select(c => c.Text));
-        return matched is null ? cues : cues.Select((c, i) => c with
+        if (turns is null || (previous.Any(c => c.TurnId != null) &&
+            previous.Where((c, i) => c.TurnId != turns[i].TurnId).Any())) return WithoutLabels();
+        var matched = Match(lines, turns, cues.Select(c => c.Text));
+        return matched is null ? WithoutLabels() : cues.Select((c, i) => c with
         {
             SpeakerId = matched[i].SpeakerId,
             TurnId = matched[i].TurnId,
@@ -96,6 +104,11 @@ internal static class DialogueTurns
         var matched = Match(lines, turns, words.Select(w => w.Text));
         if (matched is not null)
             return words.Select((w, i) => w with { Speaker = $"Speaker{matched[i].SpeakerId}" }).ToArray();
+
+        // With identical text, failure means a timestamp spans a speaker change.
+        // Voice tags cannot split that timestamp safely.
+        if (string.Concat(lines.Select(l => WordTimingAligner.NormalizeKey(l.Text))) ==
+            string.Concat(words.Select(w => WordTimingAligner.NormalizeKey(w.Text)))) return null;
 
         // Spoken wording can differ (e.g. "7" vs "seven"). The transcriber uses
         // arbitrary voice names. Require two voices and the same sequence of changes.
