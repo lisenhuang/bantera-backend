@@ -1682,7 +1682,8 @@ app.MapAiOperationPost("/api/me/audio/generate", "audio-v1", async (
         var timing = await aiAudioTimingService.TryBuildAsync(dialogue.Lines, audio, req.LanguageCode, buildShortCues: false, cancellationToken);
         var cues = timing?.Cues ?? geminiService.EstimateCues(dialogue.Lines, audio.DurationMs);
         await pipelineEvents.RecordAsync("info", "save", "save_started", "Saving generated audio.");
-        var videoResponse = await videoService.SaveAiAudioAsync(userId.Value, dialogue.Title, audio, req.Language, req.LanguageCode, cues, isTranscriptionEstimated: timing is null, httpContext, cancellationToken, level: req.Level);
+        var videoResponse = await videoService.SaveAiAudioAsync(userId.Value, dialogue.Title, audio, req.Language, req.LanguageCode,
+            timing?.DisplayLines ?? dialogue.Lines, cues, isTranscriptionEstimated: timing is null, httpContext, cancellationToken, level: req.Level);
         await pipelineEvents.RecordAsync("info", "save", "save_succeeded", "Generated audio was saved.", new { videoId = videoResponse.Id });
         v1Job.Status = "done";
         v1Job.VideoId = videoResponse.Id;

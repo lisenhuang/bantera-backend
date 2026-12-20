@@ -54,7 +54,14 @@ public sealed class AiAudioTimingService(
             if (!await alignmentSettings.GetAsync(cancellationToken))
             {
                 var (words, _) = await TranscribeAsync(audio, languageCode, "direct", cancellationToken);
-                var direct = TranscriptionTimingBuilder.Build(words, audio.DurationMs, out var timingIssue, out var repairedWords);
+                var labeled = DialogueTurns.LabelWords(lines, words);
+                if (labeled is null)
+                {
+                    await events.RecordAsync(AiPipelineSeverity.Warning, "transcription", "speaker_turns_unmatched",
+                        "Transcript speaker changes could not be matched to the script. Falling back to script timing.");
+                    return null;
+                }
+                var direct = TranscriptionTimingBuilder.Build(labeled, audio.DurationMs, out var timingIssue, out var repairedWords);
                 if (direct is null)
                 {
                     await events.RecordAsync(

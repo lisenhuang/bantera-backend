@@ -314,7 +314,8 @@ public sealed class PracticeAudioTools(
             video.DurationMs, dialogueLines, transcriptCues, shortCues, wordTiming);
 
         video.TranscriptText = validatedText;
-        video.TranscriptCuesJson = JsonSerializer.Serialize(transcriptCues, JsonOptions);
+        var retimed = DialogueTurns.Retimed(VideoService.ParseTranscriptCues(video.TranscriptCuesJson), transcriptCues);
+        video.TranscriptCuesJson = JsonSerializer.Serialize(retimed, JsonOptions);
         video.DialogueLinesJson = JsonSerializer.Serialize(dialogueLines, JsonOptions);
         video.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
